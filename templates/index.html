@@ -624,12 +624,15 @@
           body: JSON.stringify({ text, voice_map: currentVoiceMap, rate }),
         });
 
-        if (!res.ok) {
-          const err = await res.json();
-          throw new Error(err.error || "Generation failed");
+        // A proxy or a restarting server can return HTML, even with HTTP 200.
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.id || !Array.isArray(data.timing)) {
+          const fallback = res.status === 504
+            ? "Audio took too long. Try a shorter dialogue."
+            : `Audio server returned an unexpected response (HTTP ${res.status}). Please try again.`;
+          throw new Error(data?.error || fallback);
         }
 
-        const data = await res.json();
         currentAudioId = data.id;
         timingData = data.timing;
 

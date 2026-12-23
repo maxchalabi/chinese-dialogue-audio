@@ -1,13 +1,17 @@
+import asyncio
 import io
 import json
 import os
 import random
+import re
 import threading
 import time
 import urllib.parse
 import urllib.request
 import uuid
 
+from aiohttp import ClientError
+from edge_tts.exceptions import EdgeTTSException
 from flask import Flask, render_template, request, jsonify, send_file, abort
 from pypinyin import pinyin, Style
 
@@ -61,16 +65,37 @@ def parse():
 
 @app.route("/generate", methods=["POST"])
 def generate():
-    text = request.json.get("text", "")
-    voice_map = request.json.get("voice_map", {})
-    rate = request.json.get("rate", "+0%")
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("text"), str):
+        return jsonify(error="Please provide dialogue text."), 400
+    text = data["text"]
+    voice_map = data.get("voice_map", {})
+    rate = data.get("rate", "+0%")
+    if not isinstance(voice_map, dict) or any(
+        not isinstance(v, str) or v not in VOICES for v in voice_map.values()
+    ):
+        return jsonify(error="Please select a voice for each speaker."), 400
+    if not isinstance(rate, str) or not re.fullmatch(r"[+-][0-9]+%", rate):
+        return jsonify(error="Invalid speech rate."), 400
 
     lines = parse_dialogue(text)
     if not lines:
         return jsonify({"error": "No dialogue lines found"}), 400
 
-    mp3_bytes, timing = generate_audio(lines, voice_map, rate=rate)
-    audio_id = _store_audio(mp3_bytes)
+    try:
+        mp3_bytes, timing = generate_audio(lines, voice_map, rate=rate)
+        audio_id = _store_audio(mp3_bytes)
+    except (asyncio.TimeoutError, TimeoutError):
+        app.logger.warning("Speech synthesis timed out (%d lines)", len(lines))
+        return jsonify(error="Audio took too long. Try a shorter dialogue."), 504
+    except (EdgeTTSException, ClientError) as exc:
+        # Upstream exceptions may contain a private request URL.
+        app.logger.warning("Speech service failed (%s, HTTP %s)",
+                           type(exc).__name__, getattr(exc, "status", None))
+        return jsonify(error="The speech service is unavailable. Please try again in a minute."), 502
+    except Exception:
+        app.logger.exception("Failed to generate audio (%d lines)", len(lines))
+        return jsonify(error="Could not create the MP3. Please try again."), 500
 
     return jsonify({"id": audio_id, "timing": timing})
 

@@ -260,7 +260,10 @@ def generate_audio(
     If *output_path* is given the MP3 is also written to disk.
     Returns (mp3_bytes, timing) where timing carries per-line word offsets.
     """
-    mp3_bytes, timing = asyncio.run(_generate_audio_async(lines, voice_map, rate))
+    async def run_with_timeout():
+        return await asyncio.wait_for(_generate_audio_async(lines, voice_map, rate), timeout=120)
+
+    mp3_bytes, timing = asyncio.run(run_with_timeout())
 
     if output_path:
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
